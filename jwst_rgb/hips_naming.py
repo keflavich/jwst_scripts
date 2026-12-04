@@ -188,7 +188,9 @@ SPECIAL = {
     # same two bands, on the jicama zero point (PEPPAR's own sky added back), beside the
     # PEPPAR layers above so the three can be blinked.  Since 2026-12-04 those layers hold the
     # NaN-fix rerun of the pinned September code, also sky-restored; the September run itself
-    # is no longer served.
+    # is no longer served.  The two pairs differ in PEPPAR version: those are the 2026-08-14
+    # pinned package with one line patched (NaN -> 0 in the finder's input), these are a
+    # separate run of the v3.0 release.
     "jwst_gc_treasury_f212n_peppar3_residual_hips": (
         "jwst-gc-treasury-nircam-f212n-peppar3-residual",
         "JWST GC Treasury: NIRCam F212N mosaic of the Galactic Center, "
