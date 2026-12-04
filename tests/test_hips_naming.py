@@ -162,7 +162,7 @@ def test_peppar_residual_layers_have_their_own_identity(band):
 
 @pytest.mark.parametrize("band", ["f212n", "f480m"])
 def test_peppar3_residual_layers_have_their_own_identity(band):
-    """The PEPPAR v3 layers must not share an identity with the September PEPPAR or DAOPHOT residual ones."""
+    """The PEPPAR v3 layers must not share an identity with the other PEPPAR or the DAOPHOT residual ones."""
     name = f"jwst_gc_treasury_{band}_peppar3_residual_hips"
     did, title = describe(name)
     assert did == f"{AUTHORITY}/jwst-gc-treasury-nircam-{band}-peppar3-residual"
