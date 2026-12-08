@@ -14,7 +14,7 @@ import shutil
 from astropy.wcs import WCS
 import pyavm
 from jwst_rgb.save_rgb import save_rgb
-from jwst_rgb.save_rgb import faithful_avm
+from jwst_rgb.save_rgb import avm_for_saved_header
 
 # Updated image filenames for Arches Quintuplet data with project code 2045
 image_filenames_pipe = {
@@ -66,7 +66,7 @@ def make_pngs(target_filter='f323n', new_basepath='/orange/adamginsburg/jwst/qui
     os.makedirs(new_basepath, exist_ok=True)
 
     tgt_header = fits.getheader(image_filenames_pipe[target_filter], ext=('SCI', 1))
-    AVM = faithful_avm(tgt_header)
+    AVM = avm_for_saved_header(tgt_header)
 
     repr_image_filenames = {x: y.replace("i2d", f"i2d_pipeline_v0.1_reprj_{target_filter[:-1]}") for x,y in image_filenames_pipe.items()}
     repr_image_filenames = {x: (new_basepath+os.path.basename(y)) for x,y in repr_image_filenames.items()}

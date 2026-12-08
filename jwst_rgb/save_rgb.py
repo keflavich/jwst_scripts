@@ -149,6 +149,18 @@ def avm_for_saved_png(wcs, ny, nx, flip=-1, transpose=Image.ROTATE_180):
     return avm
 
 
+def avm_for_saved_header(header, flip=-1, transpose=Image.ROTATE_180):
+    """`avm_for_saved_png` for the FITS header of the grid the image is on.
+
+    ``header`` needs NAXIS1/NAXIS2 and a celestial WCS.  Pass the same ``flip``
+    and ``transpose`` that `save_rgb` will get.
+    """
+    from astropy.wcs import WCS
+
+    return avm_for_saved_png(WCS(header).celestial, header['NAXIS2'],
+                             header['NAXIS1'], flip=flip, transpose=transpose)
+
+
 def _net_flip(flip, transpose):
     """(flip, PIL transpose) -> (flip_rows, flip_cols) applied to the pixels.
 
