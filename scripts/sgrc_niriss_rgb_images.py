@@ -4,9 +4,9 @@
 RGB images for the NIRISS Sgr C parallel field (project 4147).
 
 Four NIRISS filters (F158M, F200W, F356W, F480M) are drizzled to output frames
-of the same shape (2782x2233, PA=92.09deg) and are stacked without
-reprojection.  Their WCS are close but not identical (F200W is offset from
-F480M by about 2.5 pixels).
+of the same shape (2782x2233, PA=92.09deg) but not the same WCS (F200W is offset
+from F480M by about 2.5 pixels), so every filter is reprojected onto the target
+filter's grid before stacking.
 
 save_rgb (default flip=-1, transpose=ROTATE_180) writes the array rotated 180
 degrees, so the embedded AVM comes from avm_for_saved_png, which describes the
@@ -22,6 +22,7 @@ import numpy as np
 from astropy.io import fits
 from astropy.visualization import simple_norm
 from astropy.wcs import WCS
+from reproject import reproject_interp
 
 from jwst_rgb.save_rgb import save_rgb
 from jwst_rgb.save_rgb import avm_for_saved_png
@@ -35,6 +36,18 @@ image_filenames = {
 }
 
 
+def read_on_grid(tgt_header, target_filter):
+    """SCI array of every filter on the target filter's pixel grid."""
+    data = {}
+    for f, path in image_filenames.items():
+        if f == target_filter:
+            data[f] = fits.getdata(path, ext=("SCI", 1))
+        else:
+            print(f"  reprojecting {f} onto {target_filter}")
+            data[f], _ = reproject_interp(path, tgt_header, hdu_in="SCI")
+    return data
+
+
 def make_pngs(target_filter="f480m",
               png_path=f"{NIRISS_BASE}/pngs_480"):
     print(f"Making NIRISS Sgr C PNGs (target grid {target_filter})")
@@ -42,13 +55,8 @@ def make_pngs(target_filter="f480m",
 
     tgt_header = fits.getheader(image_filenames[target_filter], ext=("SCI", 1))
 
-    # same-shape frames -> read SCI directly, no reprojection
-    data = {f: fits.getdata(p, ext=("SCI", 1)) for f, p in image_filenames.items()}
+    data = read_on_grid(tgt_header, target_filter)
     tgt_shape = data[target_filter].shape
-    for f, d in data.items():
-        if d.shape != tgt_shape:
-            raise ValueError(f"{f} shape {d.shape} != target {tgt_shape}; "
-                             "NIRISS frames expected to share the grid")
 
     # describes the PNG as save_rgb writes it, not the input array
     AVM = avm_for_saved_png(WCS(tgt_header).celestial, *tgt_shape)

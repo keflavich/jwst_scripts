@@ -35,17 +35,31 @@ def true_wcs():
     return w
 
 
-def test_source_lands_at_its_sky_position(tmp_path, monkeypatch):
-    wcs = true_wcs()
+def write_mosaic(path, wcs):
+    """Noise plus a bright block centered on the true_wcs pixel (X0, Y0)."""
+    x, y = wcs.world_to_pixel(true_wcs().pixel_to_world(X0, Y0))
+    x, y = int(np.round(x)), int(np.round(y))
     data = 1 + np.random.default_rng(5).random((NY, NX))
-    data[Y0 - 4:Y0 + 5, X0 - 4:X0 + 5] = 100
+    data[y - 4:y + 5, x - 4:x + 5] = 100
+    fits.HDUList([fits.PrimaryHDU(),
+                  fits.ImageHDU(data, header=wcs.to_header(), name="SCI")]
+                 ).writeto(path)
+
+
+# (dx, dy) of each filter's grid relative to F480M, in pixels
+@pytest.mark.parametrize("offsets", [
+    {},
+    {"f200w": (6, -4), "f356w": (-3, 5), "f158m": (4, 3)},
+], ids=["common-grid", "offset-grids"])
+def test_source_lands_at_its_sky_position(tmp_path, monkeypatch, offsets):
+    wcs = true_wcs()
 
     files = {}
     for filtername in M.image_filenames:
         path = tmp_path / f"{filtername}.fits"
-        fits.HDUList([fits.PrimaryHDU(),
-                      fits.ImageHDU(data, header=wcs.to_header(), name="SCI")]
-                     ).writeto(path)
+        shifted = wcs.deepcopy()
+        shifted.wcs.crpix = wcs.wcs.crpix + offsets.get(filtername, (0, 0))
+        write_mosaic(path, shifted)
         files[filtername] = str(path)
     monkeypatch.setattr(M, "image_filenames", files)
     # import_module: the package attribute `jwst_rgb.save_rgb` is the function
@@ -60,7 +74,8 @@ def test_source_lands_at_its_sky_position(tmp_path, monkeypatch):
     want = wcs.pixel_to_world(X0, Y0)
     for png in pngs:
         image, wcs_read = parse_input_data(str(png))
-        smooth = uniform_filter(np.asarray(image[0], dtype=float), 9)
-        j, i = np.unravel_index(np.argmax(smooth), smooth.shape)
-        separation = wcs_read.pixel_to_world(i, j).separation(want).arcsec
-        assert separation < PIXSCALE_ARCSEC, (png.name, separation)
+        for channel in range(3):
+            smooth = uniform_filter(np.asarray(image[channel], dtype=float), 9)
+            j, i = np.unravel_index(np.argmax(smooth), smooth.shape)
+            separation = wcs_read.pixel_to_world(i, j).separation(want).arcsec
+            assert separation < PIXSCALE_ARCSEC, (png.name, channel, separation)
