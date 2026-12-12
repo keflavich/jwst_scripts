@@ -3,11 +3,16 @@
 """
 RGB images for the NIRISS Sgr C parallel field (project 4147).
 
-Four NIRISS filters (F158M, F200W, F356W, F480M) are drizzled to a single
-common output frame (2782x2233, PA=92.09deg), so no reprojection is needed --
-they share one WCS.  PA~92deg is in the pyavm Scale+Rotation degeneracy zone,
-so the embedded AVM is built with faithful_avm (flat CDMatrix), not
-pyavm.AVM.from_header.
+Four NIRISS filters (F158M, F200W, F356W, F480M) are drizzled to output frames
+of the same shape (2782x2233, PA=92.09deg) and are stacked without
+reprojection.  Their WCS are close but not identical (F200W is offset from
+F480M by about 2.5 pixels).
+
+save_rgb (default flip=-1, transpose=ROTATE_180) writes the array rotated 180
+degrees, so the embedded AVM comes from avm_for_saved_png, which describes the
+PNG as written (and stores a flat CDMatrix, avoiding the pyavm Scale+Rotation
+degeneracy near PA=90deg).  faithful_avm describes the unrotated array and put
+the HiPS of this field 180 degrees rotated on the sky.
 
 Primary combo for the CMZ mosaic: SGRC_NIRISS_RGB_480-356-200.
 """
@@ -16,9 +21,10 @@ import os
 import numpy as np
 from astropy.io import fits
 from astropy.visualization import simple_norm
+from astropy.wcs import WCS
 
 from jwst_rgb.save_rgb import save_rgb
-from jwst_rgb.save_rgb import faithful_avm
+from jwst_rgb.save_rgb import avm_for_saved_png
 
 NIRISS_BASE = "/orange/adamginsburg/jwst/sgrc/niriss"
 
@@ -35,15 +41,17 @@ def make_pngs(target_filter="f480m",
     os.makedirs(png_path, exist_ok=True)
 
     tgt_header = fits.getheader(image_filenames[target_filter], ext=("SCI", 1))
-    AVM = faithful_avm(tgt_header)
 
-    # all filters share the target WCS -> read SCI directly, no reprojection
+    # same-shape frames -> read SCI directly, no reprojection
     data = {f: fits.getdata(p, ext=("SCI", 1)) for f, p in image_filenames.items()}
     tgt_shape = data[target_filter].shape
     for f, d in data.items():
         if d.shape != tgt_shape:
             raise ValueError(f"{f} shape {d.shape} != target {tgt_shape}; "
                              "NIRISS frames expected to share the grid")
+
+    # describes the PNG as save_rgb writes it, not the input array
+    AVM = avm_for_saved_png(WCS(tgt_header).celestial, *tgt_shape)
 
     # wavelength-descending: R=longest, B=shortest
     filternames = sorted(image_filenames,
