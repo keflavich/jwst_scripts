@@ -12,14 +12,19 @@ from astropy.wcs import WCS
 import pyavm
 from PIL import Image
 from jwst_rgb.save_rgb import save_rgb as _save_rgb, fill_nan
-from jwst_rgb.save_rgb import faithful_avm
+from jwst_rgb.save_rgb import avm_for_saved_header
 
 
 CURRENT_TARGET_FILTER_IS_MIRI = False
 
 
+def png_transpose():
+    """PIL transpose for the current target grid; the AVM must use the same one."""
+    return Image.ROTATE_180 if CURRENT_TARGET_FILTER_IS_MIRI else None
+
+
 def save_rgb(*args, **kwargs):
-    kwargs.setdefault('transpose', Image.ROTATE_180 if CURRENT_TARGET_FILTER_IS_MIRI else None)
+    kwargs.setdefault('transpose', png_transpose())
     kwargs.setdefault('alpha_only_edges', True)
     return _save_rgb(*args, **kwargs)
 
@@ -97,7 +102,7 @@ def make_pngs(target_filter='f140m', new_basepath = '/orange/adamginsburg/jwst/w
     png_path = f'/orange/adamginsburg/jwst/w51/pngs_{target_filter[1:-1]}'
     os.makedirs(png_path, exist_ok=True)
     tgt_header = fits.getheader(image_filenames[target_filter], ext=('SCI', 1))
-    AVM = faithful_avm(tgt_header)
+    AVM = avm_for_saved_header(tgt_header, transpose=png_transpose())
 
     repr_image_filenames = {x: y.replace("i2d", f"i2d_reprj_{target_filter[:-1]}") for x,y in image_filenames.items()}
     repr_image_filenames = {x: (new_basepath+os.path.basename(y)) for x,y in repr_image_filenames.items()}

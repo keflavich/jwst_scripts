@@ -18,15 +18,20 @@ import os
 from reproject import reproject_interp
 import pyavm
 from jwst_rgb.save_rgb import save_rgb as _save_rgb
-from jwst_rgb.save_rgb import faithful_avm
+from jwst_rgb.save_rgb import avm_for_saved_header
 from PIL import Image
 
 
 CURRENT_TARGET_FILTER_IS_MIRI = False  # all NIRCam
 
 
+def png_transpose():
+    """PIL transpose for the current target grid; the AVM must use the same one."""
+    return Image.ROTATE_180 if CURRENT_TARGET_FILTER_IS_MIRI else None
+
+
 def save_rgb(*args, **kwargs):
-    kwargs.setdefault('transpose', Image.ROTATE_180 if CURRENT_TARGET_FILTER_IS_MIRI else None)
+    kwargs.setdefault('transpose', png_transpose())
     kwargs.setdefault('alpha_only_edges', True)
     return _save_rgb(*args, **kwargs)
 
@@ -145,7 +150,7 @@ def make_pngs_for_obs(obs, filenames):
     print(f"\n=== {obs}: filters={list(filenames)} target={target_filter} ===")
 
     repr_files, tgt_header = reproject_to_target(filenames, target_filter, new_basepath)
-    avm = faithful_avm(tgt_header)
+    avm = avm_for_saved_header(tgt_header, transpose=png_transpose())
 
     filternames = sorted(filenames.keys(), key=_filter_wavelength, reverse=True)
 

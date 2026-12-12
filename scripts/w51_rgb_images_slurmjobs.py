@@ -10,7 +10,7 @@ from astropy.wcs import WCS
 import pyavm
 from PIL import Image
 from jwst_rgb.save_rgb import save_rgb as _save_rgb, fill_nan
-from jwst_rgb.save_rgb import faithful_avm
+from jwst_rgb.save_rgb import avm_for_saved_header
 import subprocess
 import pickle
 import tempfile
@@ -21,8 +21,13 @@ import hashlib
 CURRENT_TARGET_FILTER_IS_MIRI = False
 
 
+def png_transpose():
+    """PIL transpose for the current target grid; the AVM must use the same one."""
+    return Image.ROTATE_180 if CURRENT_TARGET_FILTER_IS_MIRI else None
+
+
 def save_rgb(*args, **kwargs):
-    kwargs.setdefault('transpose', Image.ROTATE_180 if CURRENT_TARGET_FILTER_IS_MIRI else None)
+    kwargs.setdefault('transpose', png_transpose())
     kwargs.setdefault('alpha_only_edges', True)
     return _save_rgb(*args, **kwargs)
 
@@ -615,7 +620,7 @@ def worker_create_rgb(job_spec_file):
     
     # Load and prepare target header for reprojection
     tgt_header = fits.getheader(image_filenames[target_filter], ext=('SCI', 1))
-    AVM = faithful_avm(tgt_header)
+    AVM = avm_for_saved_header(tgt_header, transpose=png_transpose())
     
     # Load/reproject filter images
     filter_data = {}
