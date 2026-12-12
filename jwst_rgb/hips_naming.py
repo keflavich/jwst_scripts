@@ -258,6 +258,9 @@ SPECIAL = {
         "jwst-gc-treasury-star-density-f480m",
         "JWST GC Treasury: F480M stellar surface density (saturated stars "
         "included)"),
+    "jwst-f480m-only-density-hips": (
+        "jwst-gc-treasury-f480m-only-density",
+        "JWST GC Treasury: F480M-only (F212N-dropout) source density"),
     "jwst-star-density-f212n-cube-hips": (
         "jwst-gc-treasury-star-density-f212n-cube",
         "JWST GC Treasury: F212N stellar surface density in 1-mag bins "
