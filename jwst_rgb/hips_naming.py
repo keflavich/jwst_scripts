@@ -184,6 +184,21 @@ SPECIAL = {
         "jwst-gc-treasury-nircam-f480m-peppar-residual",
         "JWST GC Treasury: NIRCam F480M mosaic of the Galactic Center, "
         "PEPPAR stars subtracted (diagnostic)"),
+    # PEPPAR v3.0 (the same code after its NaN-blanking fix, rerun on every tile) residuals of the
+    # same two bands, on the jicama zero point (PEPPAR's own sky added back), beside the
+    # PEPPAR layers above so the three can be blinked.  Since 2026-12-04 those layers hold the
+    # NaN-fix rerun of the pinned September code, also sky-restored; the September run itself
+    # is no longer served.  The two pairs differ in PEPPAR version: those are the 2026-08-14
+    # pinned package with one line patched (NaN -> 0 in the finder's input), these are a
+    # separate run of the v3.0 release.
+    "jwst_gc_treasury_f212n_peppar3_residual_hips": (
+        "jwst-gc-treasury-nircam-f212n-peppar3-residual",
+        "JWST GC Treasury: NIRCam F212N mosaic of the Galactic Center, "
+        "PEPPAR v3.0 stars subtracted (diagnostic)"),
+    "jwst_gc_treasury_f480m_peppar3_residual_hips": (
+        "jwst-gc-treasury-nircam-f480m-peppar3-residual",
+        "JWST GC Treasury: NIRCam F480M mosaic of the Galactic Center, "
+        "PEPPAR v3.0 stars subtracted (diagnostic)"),
     "gctreasury_mosaic_RGB_770-480-212_residual_hips": (
         "jwst-gc-treasury-rgb-f770w-f480m-f212n-residual",
         "JWST GC Treasury: Galactic Center RGB, MIRI F770W / NIRCam F480M / "
