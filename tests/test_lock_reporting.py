@@ -129,11 +129,16 @@ def test_a_failing_summary_still_reports_the_holder(held_lock, monkeypatch, caps
 
 
 def test_a_stale_lock_is_taken_rather_than_reported(tmp_path, monkeypatch, capsys):
-    """Past the age limit the lock is claimed, so the report does not apply."""
+    """Past the age limit the lock is claimed, so the report does not apply.
+
+    A lock with no job id is judged by age alone, and that limit is 10 h: the
+    builder job's wall is 8 h, so anything shorter takes the lock from a live
+    run (jwst-gc-pipeline#953).
+    """
     monkeypatch.setattr(G, "OUTDIR", str(tmp_path))
     lock = tmp_path / ".auto.lock"
     lock.write_text("1 old\n")
-    old = time.time() - 7 * 3600
+    old = time.time() - 11 * 3600
     os.utime(lock, (old, old))
     monkeypatch.setattr(G, "inventory", lambda **k: ({f: {} for f in G.FILTERS}, []))
     monkeypatch.setattr(G, "find_i2d", lambda filt: {})
@@ -187,7 +192,7 @@ def test_a_stale_lock_is_taken(tmp_path, monkeypatch):
     monkeypatch.setattr(G, "OUTDIR", str(tmp_path))
     lock = tmp_path / ".auto.lock"
     lock.write_text("1 ancient\n")
-    old = time.time() - 7 * 3600
+    old = time.time() - 11 * 3600          # past the 10 h no-job-id limit
     os.utime(lock, (old, old))
     with G.coadd_lock("--coadd pct", wait=False):
         assert "--coadd pct" in lock.read_text()
