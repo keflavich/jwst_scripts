@@ -42,6 +42,7 @@ import glob
 import os
 import re
 import shutil
+import subprocess
 import sys
 
 import numpy as np
@@ -1880,7 +1881,9 @@ def cmd_auto(publish=False, budget_hours=DEFAULT_BUILD_BUDGET_H):
     os.makedirs(OUTDIR, exist_ok=True)
     if os.path.exists(lock):
         age = time.time() - os.path.getmtime(lock)
-        if age < 6 * 3600:
+        holder = _read_lock(lock)
+        stale, why = lock_staleness(holder, age)
+        if not stale:
             # Say what is WAITING, not just that we are blocked.  A long
             # rebuild holding this lock starves the cron silently: every tick
             # printed one line and exited, so three observations whose L3
@@ -1888,7 +1891,8 @@ def cmd_auto(publish=False, budget_hours=DEFAULT_BUILD_BUDGET_H):
             # needs_build reporting "no RGB yet" to nobody.  A held lock with
             # nothing pending is routine; a held lock with work queued behind
             # it is worth seeing in the log.
-            print(f"another run holds the lock ({age / 60:.0f} min old); exiting")
+            print(f"another run holds the lock ({age / 60:.0f} min old; "
+                  f"{why}); exiting")
             # Two independent things can fail here, so they get separate
             # handlers: an unreadable lock file must not also cost us the
             # pending list, which is the half that actually says what is stuck.
@@ -1914,13 +1918,13 @@ def cmd_auto(publish=False, budget_hours=DEFAULT_BUILD_BUDGET_H):
                 for line in waiting:
                     print(f"  {line}")
             return 0
-        print(f"stale lock ({age / 3600:.1f} h old); taking it")
-        try:
-            os.remove(lock)
-        except FileNotFoundError:
-            pass
+        print(f"stale lock ({why}); taking it")
+        # Only the lock that was judged stale: if it was released and
+        # re-claimed since we read it, leave the new holder's file alone and
+        # let the O_EXCL claim below fail.
+        _remove_lock_if_unchanged(lock, holder)
     try:
-        _claim_lock(lock, "--auto")
+        claim = _claim_lock(lock, "--auto")
     except FileExistsError:
         print("another run took the lock as this one started; exiting")
         return 0
@@ -2203,8 +2207,7 @@ def cmd_auto(publish=False, budget_hours=DEFAULT_BUILD_BUDGET_H):
             return 1
         return 0
     finally:
-        if os.path.exists(lock):
-            os.remove(lock)
+        _release_lock(lock, claim)
 
 
 def cmd_publish():
@@ -2357,20 +2360,208 @@ def set_union_view(coadd_dir, layers):
           f"{ctr.ra.deg:.5f} {ctr.dec.deg:+.5f} fov={fov:.5f} deg")
 
 
+# --- the build lock -----------------------------------------------------------
+# `.auto.lock` is shared with the HiPS publisher (`publish_hips_layers.py` in
+# keflavich/jwst-gc-pipeline), which judges it by the same rule: a holder whose
+# SLURM job is still listed keeps its lock, a holder whose job has left the
+# queue loses it, and a lock with no usable job id is judged by its age.  The
+# constants and `job_liveness` below are copied from there (PR #1288) so that
+# both sides agree on which lock is stale; change them together.
+#
+# Why the age alone is not enough (keflavich/jwst-gc-pipeline#953, 2026-12-31):
+# the gctreasury_auto job has an 8 h wall, and a 6 h age limit lets a second
+# run take the lock from a LIVE builder in hours 6-8.  And why an unowned
+# release is not enough: a crashed run's `finally` deleted the lock a later run
+# had taken from it, so a third run found no lock and claimed one while the
+# second was still building.
+#
+#: A lock with no usable liveness information (no job id, or `squeue` cannot
+#: answer) is taken over after this long.  Longer than the 8 h job wall.
+LOCK_STALE_S = 10 * 3600
+#: A holder whose job is still listed keeps its lock up to this age.  It bounds
+#: a hung node, whose job `squeue` keeps listing.
+LOCK_JOB_ALIVE_MAX_S = 10 * 3600
+#: A lock whose job has left the queue is released once it is this old.  The
+#: grace covers the gap between the job id being written and `squeue` listing
+#: it, and a job that is requeued.
+LOCK_JOB_GONE_GRACE_S = 600
+#: Time limit for one `squeue` call.
+SQUEUE_TIMEOUT_S = 30
+_JOB_ALIVE = frozenset({"PENDING", "RUNNING", "COMPLETING", "CONFIGURING",
+                        "SUSPENDED", "REQUEUED", "RESIZING", "SIGNALING",
+                        "STAGE_OUT"})
+_JOB_ENDED = frozenset({"COMPLETED", "CANCELLED", "FAILED", "TIMEOUT",
+                        "NODE_FAIL", "OUT_OF_MEMORY", "PREEMPTED",
+                        "BOOT_FAIL", "DEADLINE"})
+
+
+def lock_job_id(text):
+    """The SLURM job id in a lock line (`pid iso what job=<id>`), or None.
+
+    `job=none` (a run outside SLURM), a line with no `job=` (the format before
+    this field existed) and `None` (an unreadable lock) all give None.
+    """
+    m = re.search(r"\bjob=(\d+)\b", text or "")
+    return m.group(1) if m else None
+
+
+def job_liveness(job_id):
+    """``'alive'``, ``'gone'`` or ``'unknown'`` for a SLURM job id.
+
+    ``'gone'`` needs positive evidence: an empty listing, a terminal state, or
+    the "Invalid job id" error `squeue` gives for an id it has forgotten.  A
+    missing `squeue`, a timeout or any other failure is ``'unknown'`` and the
+    caller falls back to the age rule.
+    """
+    try:
+        res = subprocess.run(["squeue", "-h", "-j", str(job_id), "-o", "%T"],
+                             capture_output=True, text=True,
+                             timeout=SQUEUE_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"  squeue for job {job_id} failed ({exc!r}); "
+              f"judging the lock by age", file=sys.stderr)
+        return "unknown"
+    if res.returncode != 0:
+        if "invalid job id" in (res.stderr or "").lower():
+            return "gone"
+        print(f"  squeue for job {job_id} exited {res.returncode} "
+              f"({(res.stderr or '').strip()}); judging the lock by age",
+              file=sys.stderr)
+        return "unknown"
+    states = {ln.strip().upper() for ln in res.stdout.splitlines()
+              if ln.strip()}
+    if not states:
+        return "gone"
+    if states & _JOB_ALIVE:
+        return "alive"
+    if states <= _JOB_ENDED:
+        return "gone"
+    return "unknown"
+
+
+def lock_staleness(text, age):
+    """``(stale, why)`` for a lock holding ``text`` that is ``age`` seconds old.
+
+    ``text`` is the lock file's contents, or None if it could not be read.  A
+    lock naming a SLURM job is judged by that job first: a listed job keeps it
+    (up to `LOCK_JOB_ALIVE_MAX_S`) however old it is, and an unlisted one
+    loses it after `LOCK_JOB_GONE_GRACE_S`, which recovers a builder killed at
+    its wall without waiting for the age limit.  A lock with no job id, or a
+    `squeue` that cannot answer, falls back to `LOCK_STALE_S`.
+
+    ``why`` names the job (or says there is none), for the log line.
+    """
+    job = lock_job_id(text)
+    state = job_liveness(job) if job else "unknown"
+    h = age / 3600
+    if state == "alive":
+        if age > LOCK_JOB_ALIVE_MAX_S:
+            return True, (f"{h:.1f} h old; job {job} is still listed, past "
+                          f"the {LOCK_JOB_ALIVE_MAX_S / 3600:.0f} h cap")
+        return False, f"job {job} is running"
+    if state == "gone":
+        if age > LOCK_JOB_GONE_GRACE_S:
+            return True, f"{h:.1f} h old; job {job} has left the queue"
+        return False, (f"job {job} has left the queue but the lock is only "
+                       f"{age:.0f} s old; inside the grace period")
+    if text is None:
+        label = "lock unreadable"
+    elif job:
+        label = f"job {job} state unknown"
+    else:
+        label = "no job id"
+    if age > LOCK_STALE_S:
+        return True, f"{h:.1f} h old; {label}"
+    return False, label
+
+
+def _read_lock(lock):
+    """The lock file's text, or None if it is missing or unreadable."""
+    try:
+        with open(lock) as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
 def _claim_lock(lock, what):
-    """Create the lock file, or raise FileExistsError if someone beat us.
+    """Create the lock file and return the claim line, or raise
+    FileExistsError if someone beat us.
 
     O_CREAT|O_EXCL rather than exists() then open(): the check-then-create
     version lets two processes that arrive together both proceed, which is the
     failure the lock exists to prevent.
+
+    The line is `<pid> <YYYY-mm-ddTHH:MM:SS> <what> job=<SLURM_JOB_ID|none>`.
+    The leading fields are what the publisher and the log reports have always
+    read; `job=` is the trailing field the publisher already writes and parses.
+    The returned line is this run's proof of ownership: `_release_lock` deletes
+    the lock only while the file still holds exactly this text.
     """
     import time
+    job = os.environ.get("SLURM_JOB_ID", "")
+    line = (f"{os.getpid()} {time.strftime('%Y-%m-%dT%H:%M:%S')} {what} "
+            f"job={job if job.isdigit() else 'none'}\n")
     fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
     try:
-        os.write(fd, f"{os.getpid()} "
-                     f"{time.strftime('%Y-%m-%dT%H:%M:%S')} {what}\n".encode())
+        os.write(fd, line.encode())
     finally:
         os.close(fd)
+    return line
+
+
+def _remove_lock_if_unchanged(lock, expected):
+    """Remove ``lock`` only while it still holds ``expected``.
+
+    Returns ``"removed"``, ``"gone"`` (nothing there) or ``"changed"`` (it
+    holds something else, and is left alone).  ``expected=None`` means the
+    lock could not be read when it was judged, and matches only a lock that
+    still cannot be.
+
+    Read-then-unlink, so a release landing between the read and the unlink can
+    still lose to another run: that needs a stale takeover and a fresh claim
+    both inside the gap, and plain files give no atomic compare-and-remove.
+    """
+    current = _read_lock(lock)
+    if current is None and not os.path.exists(lock):
+        return "gone"
+    if current != expected:
+        return "changed"
+    try:
+        os.remove(lock)
+    except FileNotFoundError:
+        return "gone"
+    return "removed"
+
+
+def _release_lock(lock, claim):
+    """Release the lock this run claimed as ``claim``; never anyone else's.
+
+    The unconditional `os.remove` this replaces let a crashed run delete the
+    lock a later run had taken from it (2026-12-31, jwst-gc-pipeline#953), so
+    a third run found none and two builders wrote the same HiPS layers.  If
+    the file no longer holds this run's claim it is left in place and the
+    warning says whose it is.  Returns whether this run's lock was removed.
+    """
+    state = _remove_lock_if_unchanged(lock, claim)
+    if state == "removed":
+        return True
+    ours = claim.strip()
+    if state == "gone":
+        print(f"WARNING: {lock} was already gone at release; this run's claim "
+              f"was `{ours}`", flush=True)
+        return False
+    now = _read_lock(lock)
+    if now is None:
+        print(f"WARNING: not releasing {lock}: it no longer holds this run's "
+              f"claim (`{ours}`) and cannot be read; leaving it in place",
+              flush=True)
+        return False
+    job = lock_job_id(now)
+    print(f"WARNING: not releasing {lock}: it no longer holds this run's "
+          f"claim (`{ours}`); it belongs to another run (`{now.strip()}`, "
+          f"job {job or 'unknown'}); leaving it in place", flush=True)
+    return False
 
 
 @contextlib.contextmanager
@@ -2382,7 +2573,9 @@ def coadd_lock(what, wait=True, poll=60, timeout=6 * 3600):
     sixth of its tiles and a zero exit status.
 
     Released in a finally, because the other half of this pipeline's lock
-    history is runs that left the file behind and starved the schedule.
+    history is runs that left the file behind and starved the schedule -- but
+    only if the file still holds this run's own claim (`_release_lock`).  A
+    lock another run took from us is left for that run.
     """
     import time
     lock = f"{OUTDIR}/.auto.lock"
@@ -2390,30 +2583,29 @@ def coadd_lock(what, wait=True, poll=60, timeout=6 * 3600):
     waited = 0
     while os.path.exists(lock):
         age = time.time() - os.path.getmtime(lock)
-        if age > 6 * 3600:
-            print(f"stale lock ({age / 3600:.1f} h old); taking it")
-            # the claim below is O_EXCL, so the stale file has to go first
-            try:
-                os.remove(lock)
-            except FileNotFoundError:
-                pass                       # someone else cleared it; fine
+        text = _read_lock(lock)
+        stale, why = lock_staleness(text, age)
+        if stale:
+            print(f"stale lock ({why}); taking it")
+            # the claim below is O_EXCL, so the stale file has to go first --
+            # but only the one judged stale, not a newer claim that replaced it
+            if _remove_lock_if_unchanged(lock, text) == "changed":
+                continue                   # a new holder; judge that one
             break
         if not wait:
-            raise RuntimeError(f"{lock} held ({age / 60:.0f} min); not starting {what}")
+            raise RuntimeError(f"{lock} held ({age / 60:.0f} min; {why}); "
+                               f"not starting {what}")
         if waited == 0:
-            try:
-                holder = open(lock).read().strip()
-            except OSError:
-                holder = "unreadable"
-            print(f"waiting for {lock} ({age / 60:.0f} min old; {holder}) "
-                  f"before {what}", flush=True)
+            holder = text.strip() if text is not None else "unreadable"
+            print(f"waiting for {lock} ({age / 60:.0f} min old; {holder}; "
+                  f"{why}) before {what}", flush=True)
         time.sleep(poll)
         waited += poll
         if waited > timeout:
             raise RuntimeError(f"gave up waiting for {lock} after "
                                f"{timeout // 3600} h; not starting {what}")
     try:
-        _claim_lock(lock, what)
+        claim = _claim_lock(lock, what)
     except FileExistsError:
         # someone took it between our last look and now
         raise RuntimeError(f"{lock} was taken while we waited; "
@@ -2421,8 +2613,7 @@ def coadd_lock(what, wait=True, poll=60, timeout=6 * 3600):
     try:
         yield
     finally:
-        if os.path.exists(lock):
-            os.remove(lock)
+        _release_lock(lock, claim)
 
 
 def unreadable_layers(layers):
@@ -2616,8 +2807,9 @@ def cmd_coadd(miri=False, bgmatch=False, full=False, stretch=DEFAULT_STRETCH,
         return 0
 
     # Build beside the live coadd and swap at the end, as the append branch
-    # does.  Removing `out` first meant a kill (8 h --auto wall, 6 h lock
-    # takeover, OOM) anywhere in the build left a directory of Norder* tiles
+    # does.  Removing `out` first meant a kill (8 h --auto wall, a lock
+    # takeover -- job-based, with a 10 h age fallback -- OOM) anywhere in the
+    # build left a directory of Norder* tiles
     # with no properties, which publish_hips_layers.py skips and, until
     # coadd_needs_repair, nothing rebuilt.  Now a killed build leaves only
     # `.new`, and the previous complete coadd stays live.
