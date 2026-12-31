@@ -2807,8 +2807,9 @@ def cmd_coadd(miri=False, bgmatch=False, full=False, stretch=DEFAULT_STRETCH,
         return 0
 
     # Build beside the live coadd and swap at the end, as the append branch
-    # does.  Removing `out` first meant a kill (8 h --auto wall, 6 h lock
-    # takeover, OOM) anywhere in the build left a directory of Norder* tiles
+    # does.  Removing `out` first meant a kill (8 h --auto wall, a lock
+    # takeover -- job-based, with a 10 h age fallback -- OOM) anywhere in the
+    # build left a directory of Norder* tiles
     # with no properties, which publish_hips_layers.py skips and, until
     # coadd_needs_repair, nothing rebuilt.  Now a killed build leaves only
     # `.new`, and the previous complete coadd stays live.

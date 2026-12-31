@@ -413,6 +413,69 @@ def test_coadd_lock_waits_while_the_holders_job_runs(lockdir, monkeypatch):
     assert len(sleeps) == 2
 
 
+# --- a takeover only removes the lock that was judged stale ----------------------
+#
+# `_remove_lock_if_unchanged` is pinned on its own above; these drive the three
+# call sites.  A new run claims the lock after the takeover has read it and
+# before it unlinks (here: while its holder's job is being judged), and the
+# takeover must leave that claim alone.
+
+OLD = "1 2026-12-31T04:00:00 --auto job=5\n"
+NEW = "4242 2026-12-31T13:00:00 --auto job=77\n"
+
+
+@pytest.fixture
+def old_lock(lockdir):
+    lockdir.path.write_text(OLD)
+    t = time.time() - 3 * H
+    os.utime(lockdir.path, (t, t))
+    return lockdir
+
+
+def replace_during_judging(lockdir, monkeypatch):
+    """Job 5 is gone; while it is being judged a new run (job 77, running)
+    claims the lock: after our read, before our unlink."""
+    def fake(job_id):
+        if str(job_id) == "5":
+            lockdir.path.write_text(NEW)
+            return "gone"
+        return "alive"
+    monkeypatch.setattr(G, "job_liveness", fake)
+
+
+def test_cmd_auto_takeover_leaves_a_lock_claimed_in_the_gap(
+        old_lock, monkeypatch, capsys):
+    replace_during_judging(old_lock, monkeypatch)
+    nothing_to_build(monkeypatch)
+    assert G.cmd_auto() == 0
+    assert old_lock.path.read_text() == NEW
+    assert "another run took the lock" in capsys.readouterr().out
+
+
+def test_coadd_takeover_leaves_a_lock_claimed_in_the_gap(old_lock,
+                                                         monkeypatch):
+    replace_during_judging(old_lock, monkeypatch)
+    with pytest.raises(RuntimeError):
+        with G.coadd_lock("--coadd x", wait=False):
+            pytest.fail("the new holder's job is running")
+    assert old_lock.path.read_text() == NEW
+
+
+def test_coadd_takeover_rejudges_the_new_holder_and_waits_for_it(
+        old_lock, monkeypatch):
+    replace_during_judging(old_lock, monkeypatch)
+    sleeps = []
+
+    def fake_sleep(s):
+        sleeps.append(s)
+        old_lock.path.unlink()                 # the new holder finishes
+
+    monkeypatch.setattr(time, "sleep", fake_sleep)
+    with G.coadd_lock("--coadd x", poll=60):
+        assert "--coadd x" in old_lock.path.read_text()
+    assert sleeps == [60]
+
+
 # --- job_liveness: the squeue call itself ----------------------------------------
 
 def _run(returncode=0, stdout="", stderr=""):
