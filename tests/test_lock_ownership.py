@@ -691,6 +691,48 @@ def test_another_job_id_with_a_dead_pid_is_still_alive(real_squeue,
     assert not stale and "running" in why
 
 
+@pytest.mark.parametrize("line", [
+    "garbage 2027-01-01T22:07:43 publishing zz job=55412623\n",
+    "0 2027-01-01T22:07:43 publishing zz job=55412623\n",     # kill(0, 0)
+    "-1 2027-01-01T22:07:43 publishing zz job=55412623\n",
+])
+def test_our_own_job_id_without_a_usable_pid_is_judged_by_squeue(
+        lockdir, monkeypatch, line):
+    """No pid to ask about: the pid check has nothing to say, and the verdict
+    comes from `squeue`.  RUNNING keeps the lock; a queued listing releases
+    it."""
+    monkeypatch.setenv("SLURM_JOB_ID", "55412623")
+    monkeypatch.setattr(G, "job_liveness", REAL_JOB_LIVENESS)
+    assert G.own_job_holder_state("55412623", line) is None
+    asked = []
+
+    def squeue(listing):
+        def run(cmd, **k):
+            asked.append(cmd)
+            return types.SimpleNamespace(returncode=0, stdout=listing,
+                                         stderr="")
+        monkeypatch.setattr(G.subprocess, "run", run)
+
+    squeue("RUNNING\n")
+    stale, why = G.lock_staleness(line, 1 * H)
+    assert not stale and "running" in why
+    assert [c[3] for c in asked] == ["55412623"], "squeue was not asked"
+    squeue("PENDING\n")
+    stale, why = G.lock_staleness(line, 1 * H)
+    assert stale and "left the queue" in why
+    assert len(asked) == 2
+
+
+def test_the_holder_pid_is_read_from_the_start_of_the_line_only():
+    """`job=55412623` is a number followed by whitespace at the end of the
+    line; a search rather than a match would read it as the pid."""
+    assert G.lock_holder_pid("garbage job=55412623\n") is None
+    assert G.lock_holder_pid("garbage 2027-01-01T22:07:43 publishing zz "
+                             "job=55412623\n") is None
+    assert G.lock_holder_pid("  4084882 2027-01-01T22:07:43 zz job=1\n") \
+        == 4084882
+
+
 def test_outside_slurm_no_job_id_is_ours(real_squeue, monkeypatch):
     monkeypatch.delenv("SLURM_JOB_ID", raising=False)
     real_squeue("RUNNING\n")
